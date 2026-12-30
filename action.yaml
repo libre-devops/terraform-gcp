@@ -1,0 +1,400 @@
+name: "Libre DevOps Terraform for Google Cloud"
+description: "Run the Terraform lifecycle (init, validate, tflint, trivy, plan, apply, destroy) against Google Cloud via Invoke-LdoTerraform.ps1, signed in with GitHub OIDC."
+author: "Craig Thacker (craig@craigthacker.dev)"
+branding:
+  icon: terminal
+  color: purple
+
+inputs:
+  # ---------- What to run -------------------------------------------------
+  terraform-code-location:
+    description: "Path to the Terraform code root that holds the stack subfolders."
+    required: false
+    default: "examples"
+  terraform-stack-to-run-json:
+    description: 'JSON array of stacks to run by subfolder name, or ["all"] for every numbered stack (for example 01-network) in numeric order.'
+    required: false
+    default: '["complete"]'
+  terraform-workspace:
+    description: "Terraform workspace to select or create, the built-in way to separate environments within a stack's state. Set it to the environment (for example dev, prd). Empty to stay on the default workspace."
+    required: false
+    default: "dev"
+
+  run-terraform-init:
+    description: "Run terraform init."
+    required: false
+    default: "true"
+  run-terraform-validate:
+    description: "Run terraform validate."
+    required: false
+    default: "true"
+  run-terraform-plan:
+    description: "Run terraform plan."
+    required: false
+    default: "true"
+  run-terraform-plan-destroy:
+    description: "Run terraform plan -destroy."
+    required: false
+    default: "false"
+  run-terraform-apply:
+    description: "Run terraform apply of the saved plan."
+    required: false
+    default: "false"
+  run-terraform-destroy:
+    description: "Run terraform destroy of the saved destroy plan."
+    required: false
+    default: "false"
+
+  # ---------- Extra args (JSON arrays) ------------------------------------
+  terraform-init-extra-args-json:
+    description: "Extra args for init (JSON array). There is no -upgrade by default, so a stack's dependency lock file decides the provider versions."
+    required: false
+    default: '["-reconfigure"]'
+  terraform-plan-extra-args-json:
+    description: "Extra args for plan (JSON array)."
+    required: false
+    default: "[]"
+  terraform-plan-destroy-extra-args-json:
+    description: "Extra args for plan -destroy (JSON array)."
+    required: false
+    default: "[]"
+  terraform-apply-extra-args-json:
+    description: "Extra args for apply (JSON array)."
+    required: false
+    default: "[]"
+  terraform-destroy-extra-args-json:
+    description: "Extra args for destroy (JSON array)."
+    required: false
+    default: "[]"
+
+  # ---------- Cloud Storage backend ---------------------------------------
+  backend-bucket:
+    description: "Cloud Storage bucket that holds the Terraform state. When set, init gets -backend-config=bucket=<value>, unless the init args already set the bucket."
+    required: false
+    default: ""
+  terraform-init-create-backend-state-file-name:
+    description: "Create a per-stack backend state prefix on init (<repository>-<stack>), unless the init args already set the prefix. The gcs backend has a prefix where other backends have a key: the state is the object <prefix>/<workspace>.tfstate."
+    required: false
+    default: "true"
+  terraform-init-create-backend-state-file-prefix:
+    description: "Start of the backend state prefix, in place of the repository name."
+    required: false
+    default: ""
+  terraform-init-create-backend-state-file-suffix:
+    description: "End of the backend state prefix, after the stack name."
+    required: false
+    default: ""
+  terraform-plan-file-name:
+    description: "Plan file name."
+    required: false
+    default: "tfplan.plan"
+  terraform-destroy-plan-file-name:
+    description: "Destroy plan file name."
+    required: false
+    default: "tfplan-destroy.plan"
+
+  create-terraform-workspace:
+    description: "Create or select the Terraform workspace."
+    required: false
+    default: "true"
+
+  # ---------- Terraform install ------------------------------------------
+  install-tenv-terraform:
+    description: "Install Terraform via tenv."
+    required: false
+    default: "true"
+  terraform-version:
+    description: 'Terraform version: a full version such as "1.17.3", a prefix such as "1.17" for its newest patch, "latest" or "latest-1".'
+    required: false
+    default: "latest"
+
+  # ---------- Linting and scanning ---------------------------------------
+  run-tflint:
+    description: "Run tflint against each stack."
+    required: false
+    default: "true"
+  install-tflint:
+    description: "Install tflint."
+    required: false
+    default: "true"
+  tflint-config-file:
+    description: "Path to a .tflint.hcl config file. Empty to use the stack default."
+    required: false
+    default: ""
+  tflint-softfail:
+    description: "Soft-fail tflint findings (log instead of failing)."
+    required: false
+    default: "false"
+  tflint-extra-args-json:
+    description: "Extra args for tflint (JSON array)."
+    required: false
+    default: "[]"
+
+  run-trivy:
+    description: "Run a trivy config scan against each stack."
+    required: false
+    default: "true"
+  install-trivy:
+    description: "Install trivy."
+    required: false
+    default: "true"
+  trivy-skip-checks:
+    description: "Comma-separated trivy check ids to skip."
+    required: false
+    default: ""
+  trivy-softfail:
+    description: "Soft-fail trivy findings (log instead of failing)."
+    required: false
+    default: "false"
+  trivy-extra-args-json:
+    description: "Extra args for trivy (JSON array)."
+    required: false
+    default: "[]"
+
+  run-conftest:
+    description: "Run Conftest/OPA policies against the plan JSON after planning. Off by default: the Libre DevOps Rego library holds Azure naming rules today, so point conftest-policies-path or conftest-policies-repo at your own policies."
+    required: false
+    default: "false"
+  install-conftest:
+    description: "Install conftest."
+    required: false
+    default: "true"
+  conftest-policies-path:
+    description: "Local path to a Rego policy directory. Overrides conftest-policies-repo when set."
+    required: false
+    default: ""
+  conftest-policies-repo:
+    description: "Policies repository to clone when conftest-policies-path is empty (owner/repo or a git URL), with the policies in its policies folder. Empty by default."
+    required: false
+    default: ""
+  conftest-policies-ref:
+    description: "Branch or tag of the policies repository to clone."
+    required: false
+    default: "main"
+  conftest-fail-on-warn:
+    description: "Fail the run on Conftest warn findings. Off by default so they are informational."
+    required: false
+    default: "false"
+
+  run-tfpolicy:
+    description: "Check the repository's own Terraform policies (.policy.hcl) and their tests with tfpolicy, before the plan. Does not judge the plan: HCP Terraform does that. Skipped on destroy runs."
+    required: false
+    default: "false"
+  install-tfpolicy:
+    description: "Install tfpolicy."
+    required: false
+    default: "true"
+  tfpolicy-version:
+    description: "tfpolicy version to install. A fixed one by default, because the policy language still changes between releases; 'latest' is accepted."
+    required: false
+    default: "0.5.0"
+  tfpolicy-policies-path:
+    description: "Folder of Terraform policies (.policy.hcl)."
+    required: false
+    default: "policies"
+  tfpolicy-tests-path:
+    description: "Folder of their tests (.policytest.hcl). Empty when they are beside the policies."
+    required: false
+    default: "tests"
+  tfpolicy-exclude-rules-json:
+    description: "Rules of the Libre DevOps Terraform policy standard to leave out (JSON array)."
+    required: false
+    default: "[]"
+  tfpolicy-softfail:
+    description: "Soft-fail Terraform policy checks (log instead of failing)."
+    required: false
+    default: "false"
+
+  # ---------- Google Cloud sign-in (GitHub OIDC, no stored keys) ----------
+  use-gcp-oidc-login:
+    description: "Impersonate gcp-service-account through gcp-workload-identity-provider with the job's GitHub OIDC token (the job needs permissions: id-token: write). Set false to sign in to nothing: Terraform then uses whatever credentials the environment already has, such as the service account attached to a self-hosted runner or an earlier step. The action takes no service account keys."
+    required: false
+    default: "true"
+  gcp-workload-identity-provider:
+    description: "Full resource name of the workload identity pool provider that trusts GitHub: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>. Required when use-gcp-oidc-login is true. Its attribute condition has to allow this repository."
+    required: false
+    default: ""
+  gcp-service-account:
+    description: "Email of the service account to impersonate. Required when use-gcp-oidc-login is true. It has to grant this repository the Workload Identity User role (roles/iam.workloadIdentityUser) through the provider's pool."
+    required: false
+    default: ""
+  gcp-project-id:
+    description: "Google Cloud project id. When set it is exported as GOOGLE_PROJECT and GOOGLE_CLOUD_PROJECT for Terraform, whether or not the action signs in. The sign-in does not need it: when empty, the sign-in gives Terraform the project the service account is in."
+    required: false
+    default: ""
+  gcp-region:
+    description: "Google Cloud region. When set it is exported as GOOGLE_REGION for Terraform, whether or not the action signs in. The sign-in does not need it."
+    required: false
+    default: ""
+
+  # ---------- Behaviour ---------------------------------------------------
+  delete-plan-files:
+    description: "Delete plan files after the run."
+    required: false
+    default: "true"
+  enable-pretty-print-of-findings:
+    description: "Print a neat end-of-run summary of the tflint, trivy, conftest, and tfpolicy findings (re-shown out of the verbose logs) when the run has no hard errors."
+    required: false
+    default: "true"
+  export-git-context:
+    description: "Export the checkout's git branch and repo URL as TF_VAR_deployed_branch / TF_VAR_deployed_repo, so a stack root variable forwarded into the labels module produces deployed_branch / deployed_repo labels."
+    required: false
+    default: "true"
+  debug-mode:
+    description: "Enable debug logging (TF_LOG=DEBUG and DEBUG log level)."
+    required: false
+    default: "false"
+  log-level:
+    description: "Minimum log level: TRACE, DEBUG, INFO, WARN, ERROR, FATAL."
+    required: false
+    default: "INFO"
+  log-format:
+    description: "Log output format: Json, JsonIndented, or Text. Defaults to Text for readability; set Json for compact OTEL-style records (better for export/ingestion)."
+    required: false
+    default: "Text"
+
+runs:
+  using: composite
+  steps:
+    # Stops with a plain message, before the sign-in step gives its own.
+    - name: Check the sign-in inputs
+      if: ${{ inputs.use-gcp-oidc-login == 'true' }}
+      shell: pwsh
+      env:
+        LDO_IN_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ inputs.gcp-workload-identity-provider }}
+        LDO_IN_GCP_SERVICE_ACCOUNT: ${{ inputs.gcp-service-account }}
+      run: |
+        $missing = @()
+        if (-not $env:LDO_IN_GCP_WORKLOAD_IDENTITY_PROVIDER) { $missing += 'gcp-workload-identity-provider' }
+        if (-not $env:LDO_IN_GCP_SERVICE_ACCOUNT) { $missing += 'gcp-service-account' }
+        if ($missing) {
+          Write-Host "::error::use-gcp-oidc-login is true, so set $($missing -join ' and '). Set use-gcp-oidc-login to false to use the credentials already in the environment."
+          exit 1
+        }
+
+    - name: Google Cloud sign-in (OIDC)
+      if: ${{ inputs.use-gcp-oidc-login == 'true' }}
+      # Workload Identity Federation only: the step is given no service account key. It writes a
+      # credential configuration file for the job into the workspace, and removes it when the job ends.
+      uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+      with:
+        workload_identity_provider: ${{ inputs.gcp-workload-identity-provider }}
+        service_account: ${{ inputs.gcp-service-account }}
+        project_id: ${{ inputs.gcp-project-id }}
+
+    - name: Invoke-LdoTerraform.ps1
+      shell: pwsh
+      # Every input goes in as an environment variable, so that its text is never read as script.
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        LDO_SERVICE_NAME: terraform-gcp
+        LDO_LOG_LEVEL: ${{ inputs.log-level }}
+        LDO_LOG_FORMAT: ${{ inputs.log-format }}
+        LDO_IN_TERRAFORM_CODE_LOCATION: ${{ inputs.terraform-code-location }}
+        LDO_IN_TERRAFORM_STACK_TO_RUN_JSON: ${{ inputs.terraform-stack-to-run-json }}
+        LDO_IN_TERRAFORM_WORKSPACE: ${{ inputs.terraform-workspace }}
+        LDO_IN_RUN_TERRAFORM_INIT: ${{ inputs.run-terraform-init }}
+        LDO_IN_RUN_TERRAFORM_VALIDATE: ${{ inputs.run-terraform-validate }}
+        LDO_IN_RUN_TERRAFORM_PLAN: ${{ inputs.run-terraform-plan }}
+        LDO_IN_RUN_TERRAFORM_PLAN_DESTROY: ${{ inputs.run-terraform-plan-destroy }}
+        LDO_IN_RUN_TERRAFORM_APPLY: ${{ inputs.run-terraform-apply }}
+        LDO_IN_RUN_TERRAFORM_DESTROY: ${{ inputs.run-terraform-destroy }}
+        LDO_IN_INIT_EXTRA_ARGS_JSON: ${{ inputs.terraform-init-extra-args-json }}
+        LDO_IN_PLAN_EXTRA_ARGS_JSON: ${{ inputs.terraform-plan-extra-args-json }}
+        LDO_IN_PLAN_DESTROY_EXTRA_ARGS_JSON: ${{ inputs.terraform-plan-destroy-extra-args-json }}
+        LDO_IN_APPLY_EXTRA_ARGS_JSON: ${{ inputs.terraform-apply-extra-args-json }}
+        LDO_IN_DESTROY_EXTRA_ARGS_JSON: ${{ inputs.terraform-destroy-extra-args-json }}
+        LDO_IN_BACKEND_BUCKET: ${{ inputs.backend-bucket }}
+        LDO_IN_CREATE_BACKEND_STATE_FILE_NAME: ${{ inputs.terraform-init-create-backend-state-file-name }}
+        LDO_IN_CREATE_BACKEND_STATE_FILE_PREFIX: ${{ inputs.terraform-init-create-backend-state-file-prefix }}
+        LDO_IN_CREATE_BACKEND_STATE_FILE_SUFFIX: ${{ inputs.terraform-init-create-backend-state-file-suffix }}
+        LDO_IN_PLAN_FILE_NAME: ${{ inputs.terraform-plan-file-name }}
+        LDO_IN_DESTROY_PLAN_FILE_NAME: ${{ inputs.terraform-destroy-plan-file-name }}
+        LDO_IN_CREATE_TERRAFORM_WORKSPACE: ${{ inputs.create-terraform-workspace }}
+        LDO_IN_INSTALL_TENV_TERRAFORM: ${{ inputs.install-tenv-terraform }}
+        LDO_IN_TERRAFORM_VERSION: ${{ inputs.terraform-version }}
+        LDO_IN_RUN_TFLINT: ${{ inputs.run-tflint }}
+        LDO_IN_INSTALL_TFLINT: ${{ inputs.install-tflint }}
+        LDO_IN_TFLINT_CONFIG_FILE: ${{ inputs.tflint-config-file }}
+        LDO_IN_TFLINT_SOFTFAIL: ${{ inputs.tflint-softfail }}
+        LDO_IN_TFLINT_EXTRA_ARGS_JSON: ${{ inputs.tflint-extra-args-json }}
+        LDO_IN_RUN_TRIVY: ${{ inputs.run-trivy }}
+        LDO_IN_INSTALL_TRIVY: ${{ inputs.install-trivy }}
+        LDO_IN_TRIVY_SKIP_CHECKS: ${{ inputs.trivy-skip-checks }}
+        LDO_IN_TRIVY_SOFTFAIL: ${{ inputs.trivy-softfail }}
+        LDO_IN_TRIVY_EXTRA_ARGS_JSON: ${{ inputs.trivy-extra-args-json }}
+        LDO_IN_RUN_CONFTEST: ${{ inputs.run-conftest }}
+        LDO_IN_INSTALL_CONFTEST: ${{ inputs.install-conftest }}
+        LDO_IN_CONFTEST_POLICIES_PATH: ${{ inputs.conftest-policies-path }}
+        LDO_IN_CONFTEST_POLICIES_REPO: ${{ inputs.conftest-policies-repo }}
+        LDO_IN_CONFTEST_POLICIES_REF: ${{ inputs.conftest-policies-ref }}
+        LDO_IN_CONFTEST_FAIL_ON_WARN: ${{ inputs.conftest-fail-on-warn }}
+        LDO_IN_RUN_TFPOLICY: ${{ inputs.run-tfpolicy }}
+        LDO_IN_INSTALL_TFPOLICY: ${{ inputs.install-tfpolicy }}
+        LDO_IN_TFPOLICY_VERSION: ${{ inputs.tfpolicy-version }}
+        LDO_IN_TFPOLICY_POLICIES_PATH: ${{ inputs.tfpolicy-policies-path }}
+        LDO_IN_TFPOLICY_TESTS_PATH: ${{ inputs.tfpolicy-tests-path }}
+        LDO_IN_TFPOLICY_EXCLUDE_RULES_JSON: ${{ inputs.tfpolicy-exclude-rules-json }}
+        LDO_IN_TFPOLICY_SOFTFAIL: ${{ inputs.tfpolicy-softfail }}
+        LDO_IN_GCP_PROJECT_ID: ${{ inputs.gcp-project-id }}
+        LDO_IN_GCP_REGION: ${{ inputs.gcp-region }}
+        LDO_IN_DELETE_PLAN_FILES: ${{ inputs.delete-plan-files }}
+        LDO_IN_PRETTY_PRINT_FINDINGS: ${{ inputs.enable-pretty-print-of-findings }}
+        LDO_IN_EXPORT_GIT_CONTEXT: ${{ inputs.export-git-context }}
+        LDO_IN_DEBUG_MODE: ${{ inputs.debug-mode }}
+      run: |
+        pwsh -NoLogo -NoProfile -File "$env:ACTION_PATH/Invoke-LdoTerraform.ps1" `
+          -TerraformCodeLocation                      "$env:LDO_IN_TERRAFORM_CODE_LOCATION" `
+          -TerraformStackToRunJson                    "$env:LDO_IN_TERRAFORM_STACK_TO_RUN_JSON" `
+          -TerraformWorkspace                         "$env:LDO_IN_TERRAFORM_WORKSPACE" `
+          -RunTerraformInit                           "$env:LDO_IN_RUN_TERRAFORM_INIT" `
+          -RunTerraformValidate                       "$env:LDO_IN_RUN_TERRAFORM_VALIDATE" `
+          -RunTerraformPlan                           "$env:LDO_IN_RUN_TERRAFORM_PLAN" `
+          -RunTerraformPlanDestroy                    "$env:LDO_IN_RUN_TERRAFORM_PLAN_DESTROY" `
+          -RunTerraformApply                          "$env:LDO_IN_RUN_TERRAFORM_APPLY" `
+          -RunTerraformDestroy                        "$env:LDO_IN_RUN_TERRAFORM_DESTROY" `
+          -TerraformInitExtraArgsJson                 "$env:LDO_IN_INIT_EXTRA_ARGS_JSON" `
+          -TerraformPlanExtraArgsJson                 "$env:LDO_IN_PLAN_EXTRA_ARGS_JSON" `
+          -TerraformPlanDestroyExtraArgsJson          "$env:LDO_IN_PLAN_DESTROY_EXTRA_ARGS_JSON" `
+          -TerraformApplyExtraArgsJson                "$env:LDO_IN_APPLY_EXTRA_ARGS_JSON" `
+          -TerraformDestroyExtraArgsJson              "$env:LDO_IN_DESTROY_EXTRA_ARGS_JSON" `
+          -BackendBucket                              "$env:LDO_IN_BACKEND_BUCKET" `
+          -TerraformInitCreateBackendStateFileName    "$env:LDO_IN_CREATE_BACKEND_STATE_FILE_NAME" `
+          -TerraformInitCreateBackendStateFilePrefix  "$env:LDO_IN_CREATE_BACKEND_STATE_FILE_PREFIX" `
+          -TerraformInitCreateBackendStateFileSuffix  "$env:LDO_IN_CREATE_BACKEND_STATE_FILE_SUFFIX" `
+          -TerraformPlanFileName                      "$env:LDO_IN_PLAN_FILE_NAME" `
+          -TerraformDestroyPlanFileName               "$env:LDO_IN_DESTROY_PLAN_FILE_NAME" `
+          -CreateTerraformWorkspace                   "$env:LDO_IN_CREATE_TERRAFORM_WORKSPACE" `
+          -InstallTenvTerraform                       "$env:LDO_IN_INSTALL_TENV_TERRAFORM" `
+          -TerraformVersion                           "$env:LDO_IN_TERRAFORM_VERSION" `
+          -RunTfLint                                  "$env:LDO_IN_RUN_TFLINT" `
+          -InstallTfLint                              "$env:LDO_IN_INSTALL_TFLINT" `
+          -TfLintConfigFile                           "$env:LDO_IN_TFLINT_CONFIG_FILE" `
+          -TfLintSoftFail                             "$env:LDO_IN_TFLINT_SOFTFAIL" `
+          -TfLintExtraArgsJson                        "$env:LDO_IN_TFLINT_EXTRA_ARGS_JSON" `
+          -RunTrivy                                   "$env:LDO_IN_RUN_TRIVY" `
+          -InstallTrivy                               "$env:LDO_IN_INSTALL_TRIVY" `
+          -TrivySkipChecks                            "$env:LDO_IN_TRIVY_SKIP_CHECKS" `
+          -TrivySoftFail                              "$env:LDO_IN_TRIVY_SOFTFAIL" `
+          -TrivyExtraArgsJson                         "$env:LDO_IN_TRIVY_EXTRA_ARGS_JSON" `
+          -RunConftest                                "$env:LDO_IN_RUN_CONFTEST" `
+          -InstallConftest                            "$env:LDO_IN_INSTALL_CONFTEST" `
+          -ConftestPoliciesPath                       "$env:LDO_IN_CONFTEST_POLICIES_PATH" `
+          -ConftestPoliciesRepo                       "$env:LDO_IN_CONFTEST_POLICIES_REPO" `
+          -ConftestPoliciesRef                        "$env:LDO_IN_CONFTEST_POLICIES_REF" `
+          -ConftestFailOnWarn                         "$env:LDO_IN_CONFTEST_FAIL_ON_WARN" `
+          -RunTfPolicy                                "$env:LDO_IN_RUN_TFPOLICY" `
+          -InstallTfPolicy                            "$env:LDO_IN_INSTALL_TFPOLICY" `
+          -TfPolicyVersion                            "$env:LDO_IN_TFPOLICY_VERSION" `
+          -TfPolicyPoliciesPath                       "$env:LDO_IN_TFPOLICY_POLICIES_PATH" `
+          -TfPolicyTestsPath                          "$env:LDO_IN_TFPOLICY_TESTS_PATH" `
+          -TfPolicyExcludeRulesJson                   "$env:LDO_IN_TFPOLICY_EXCLUDE_RULES_JSON" `
+          -TfPolicySoftFail                           "$env:LDO_IN_TFPOLICY_SOFTFAIL" `
+          -GcpProjectId                               "$env:LDO_IN_GCP_PROJECT_ID" `
+          -GcpRegion                                  "$env:LDO_IN_GCP_REGION" `
+          -DeletePlanFiles                            "$env:LDO_IN_DELETE_PLAN_FILES" `
+          -EnablePrettyPrintOfFindings                "$env:LDO_IN_PRETTY_PRINT_FINDINGS" `
+          -ExportGitContext                           "$env:LDO_IN_EXPORT_GIT_CONTEXT" `
+          -DebugMode                                  "$env:LDO_IN_DEBUG_MODE" `
+          -LogLevel                                   "$env:LDO_LOG_LEVEL" `
+          -LogFormat                                  "$env:LDO_LOG_FORMAT"

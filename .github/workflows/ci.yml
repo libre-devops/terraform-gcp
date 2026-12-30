@@ -1,0 +1,193 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate (analyzer, pester, fmt, validate, tflint, trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A fixed Terraform, not the newest: HashiCorp's December 2026 bulletin (HCSEC-2026-64) asks
+      # that Terraform and providers are not upgraded automatically until it says otherwise. Move it
+      # on by hand once that is lifted.
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module PSScriptAnalyzer -MinimumVersion 1.21.0 -Force -Scope CurrentUser
+          $results = Get-ChildItem -Filter *.ps1 -Recurse | ForEach-Object { Invoke-ScriptAnalyzer -Path $_.FullName -Settings ./PSScriptAnalyzerSettings.psd1 }
+          if ($results) { $results | Format-Table -AutoSize | Out-String | Write-Host }
+          $errors = @($results | Where-Object { $_.Severity -eq 'Error' })
+          if ($errors.Count -gt 0) { throw "PSScriptAnalyzer found $($errors.Count) error(s)." }
+          Write-Host 'PSScriptAnalyzer: clean.'
+
+      - name: Pester
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser
+          $cfg = New-PesterConfiguration
+          $cfg.Run.Path = './Tests'
+          $cfg.Run.Exit = $true
+          $cfg.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $cfg
+
+      - name: Terraform fmt
+        run: terraform fmt -check -recursive
+
+      - name: Terraform validate (examples)
+        run: |
+          set -euo pipefail
+          for d in examples/*/; do
+            echo "== ${d%/} =="
+            terraform -chdir="${d%/}" init -backend=false -input=false >/dev/null
+            terraform -chdir="${d%/}" validate
+          done
+
+      - name: Setup TFLint
+        uses: terraform-linters/setup-tflint@b480b8fcdaa6f2c577f8e4fa799e89e756bb7c93 # v6.2.2
+
+      - name: TFLint (examples)
+        run: |
+          set -euo pipefail
+          for d in examples/*/; do
+            echo "== ${d%/} =="
+            ( cd "${d%/}" && tflint --init && tflint --recursive )
+          done
+
+      - name: Trivy config scan (fail on HIGH or CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: examples
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+  # The main action, on a stack that needs no cloud: first as everybody runs it, then with the policies.
+  main:
+    name: Main action (init, validate, scan and plan, without Google Cloud)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Plan a stack
+        uses: ./
+        with:
+          terraform-code-location: Tests/fixtures
+          terraform-stack-to-run-json: '["stack"]'
+          terraform-version: 1.17.3
+          use-gcp-oidc-login: false
+
+      - name: Check policies and plan the stack
+        uses: ./
+        with:
+          terraform-code-location: Tests/fixtures
+          terraform-stack-to-run-json: '["stack"]'
+          terraform-version: 1.17.3
+          use-gcp-oidc-login: false
+          run-tfpolicy: true
+          tfpolicy-policies-path: Tests/fixtures/good/policies
+          tfpolicy-tests-path: Tests/fixtures/good/tests
+
+  # The policy action, on policies it has to pass and on policies it has to fail.
+  policy:
+    name: Policy action (passes good policies, fails unproven ones)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Check good policies
+        uses: ./policy
+        with:
+          policies-path: Tests/fixtures/good/policies
+          tests-path: Tests/fixtures/good/tests
+
+      - name: Check policies whose tests prove nothing
+        id: unproven
+        continue-on-error: true
+        uses: ./policy
+        with:
+          install-tfpolicy: false
+          policies-path: Tests/fixtures/unproven/policies
+          tests-path: Tests/fixtures/unproven/tests
+
+      - name: The second check has to have failed
+        if: ${{ steps.unproven.outcome != 'failure' }}
+        run: exit 1
+
+  # Live apply-then-destroy of the examples in Google Cloud. Runs only on a manual dispatch, since it
+  # needs the workload identity provider, the service account, the project, the region and the state
+  # bucket that the organisation bootstrap publishes to the organisation. Trigger with:
+  # gh workflow run ci.yml
+  self-test:
+    name: Self-test (plan, apply, destroy)
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Apply and destroy are separate invocations: the engine forbids plan with plan-destroy,
+      # and apply with destroy, in a single run. The destroy always runs so nothing lingers.
+      - name: Plan and apply the example stacks
+        uses: ./
+        with:
+          terraform-code-location: examples
+          terraform-stack-to-run-json: '["minimal","complete"]'
+          terraform-version: 1.17.3
+          run-terraform-plan: true
+          run-terraform-apply: true
+          gcp-workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          gcp-service-account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          gcp-project-id: ${{ vars.GCP_PROJECT_ID }}
+          gcp-region: ${{ vars.GCP_REGION }}
+          backend-bucket: ${{ secrets.GCP_TFSTATE_BUCKET }}
+
+      # ALWAYS runs, even when the apply step failed: a partial apply must still be torn down
+      # rather than left for a human to notice. A destroy against a half-applied or empty state
+      # is safe (it removes whatever landed).
+      - name: Plan-destroy and destroy the example stacks
+        if: ${{ always() }}
+        uses: ./
+        with:
+          terraform-code-location: examples
+          terraform-stack-to-run-json: '["minimal","complete"]'
+          terraform-version: 1.17.3
+          run-terraform-plan: false
+          run-terraform-plan-destroy: true
+          run-terraform-destroy: true
+          gcp-workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          gcp-service-account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          gcp-project-id: ${{ vars.GCP_PROJECT_ID }}
+          gcp-region: ${{ vars.GCP_REGION }}
+          backend-bucket: ${{ secrets.GCP_TFSTATE_BUCKET }}
