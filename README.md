@@ -75,7 +75,9 @@ The values come from the
 [organisation bootstrap](https://github.com/libre-devops/terraform-gcp-org-bootstrap), which
 publishes the region as an organisation variable and the rest as organisation secrets. None is a
 password, since there are no keys, but as secrets the project and the service account are masked in
-the logs.
+the logs. The action masks the project number as well, which it reads from the provider's name
+(`mask-gcp-project-number`): Terraform prints the number on its own wherever a resource has a
+`project_number`, and a secret that holds the whole name does not cover that.
 
 ### Sign-in
 
@@ -251,6 +253,7 @@ Every input is optional. Booleans are the strings `true` and `false`.
 | `gcp-service-account` |  | Email of the service account to impersonate. Required when use-gcp-oidc-login is true. It has to grant this repository the Workload Identity User role (roles/iam.workloadIdentityUser) through the provider's pool. |
 | `gcp-project-id` |  | Google Cloud project id. When set it is exported as GOOGLE_PROJECT and GOOGLE_CLOUD_PROJECT for Terraform, whether or not the action signs in. The sign-in does not need it: when empty, the sign-in gives Terraform the project the service account is in. |
 | `gcp-region` |  | Google Cloud region. When set it is exported as GOOGLE_REGION for Terraform, whether or not the action signs in. The sign-in does not need it. |
+| `mask-gcp-project-number` | `true` | Mask the Google Cloud project number in the logs. It is read from gcp-workload-identity-provider, and Terraform prints it wherever a resource has a project_number, such as a bucket in a destroy plan. |
 
 ### Behaviour
 

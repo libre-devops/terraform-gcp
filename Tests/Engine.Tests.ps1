@@ -293,6 +293,34 @@ Describe 'The scripts and the actions that call them' {
         }
     }
 
+    It 'action.yaml masks the project number in the provider name, and nothing else' -ForEach @(
+        @{ Provider = 'projects/123456789012/locations/global/workloadIdentityPools/example/providers/github'; Says = '^::add-mask::123456789012$' }
+        @{ Provider = 'workloadIdentityPools/example/providers/projects/123456789012/github'; Says = '^$' }
+        @{ Provider = 'projects/my-project/locations/global/workloadIdentityPools/example/providers/github'; Says = '^$' }
+    ) {
+        $part = Get-ActionPart -Action 'action.yaml'
+        $step = [regex]::Match($part.Runs, '(?ms)^    - name: Mask the project number\r?\n(.*?)(?=^    - )').Groups[1].Value
+        $step | Should -Match "if: \$\{\{ inputs\.mask-gcp-project-number == 'true' && inputs\.gcp-workload-identity-provider != '' \}\}"
+        $mask = Join-Path $TestDrive 'mask.ps1'
+        Set-Content -Path $mask -Value ([regex]::Match($step, '(?ms)^      run: \|\r?\n(.*)').Groups[1].Value)
+        $saved = [Environment]::GetEnvironmentVariable('LDO_IN_GCP_WORKLOAD_IDENTITY_PROVIDER')
+        try {
+            [Environment]::SetEnvironmentVariable('LDO_IN_GCP_WORKLOAD_IDENTITY_PROVIDER', $Provider)
+            $output = (& pwsh -NoLogo -NoProfile -File $mask 2>&1 | Out-String).Trim()
+            $LASTEXITCODE | Should -Be 0
+            $output | Should -Match $Says
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('LDO_IN_GCP_WORKLOAD_IDENTITY_PROVIDER', $saved)
+        }
+    }
+
+    It 'action.yaml masks the project number before it signs in' {
+        $part = Get-ActionPart -Action 'action.yaml'
+        $part.Runs.IndexOf('- name: Mask the project number') | Should -BeGreaterThan -1
+        $part.Runs.IndexOf('- name: Mask the project number') | Should -BeLessThan $part.Runs.IndexOf('- name: Google Cloud sign-in (OIDC)')
+    }
+
     It 'action.yaml signs in with GitHub OIDC only when use-gcp-oidc-login is true' {
         $part = Get-ActionPart -Action 'action.yaml'
         $step = [regex]::Match($part.Runs, '(?ms)^    - name: Google Cloud sign-in \(OIDC\)\r?\n(.*?)(?=^    - )').Groups[1].Value

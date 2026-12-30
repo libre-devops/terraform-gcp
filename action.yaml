@@ -226,6 +226,10 @@ inputs:
     description: "Google Cloud region. When set it is exported as GOOGLE_REGION for Terraform, whether or not the action signs in. The sign-in does not need it."
     required: false
     default: ""
+  mask-gcp-project-number:
+    description: "Mask the Google Cloud project number in the logs. It is read from gcp-workload-identity-provider, and Terraform prints it wherever a resource has a project_number, such as a bucket in a destroy plan."
+    required: false
+    default: "true"
 
   # ---------- Behaviour ---------------------------------------------------
   delete-plan-files:
@@ -257,6 +261,16 @@ runs:
   using: composite
   steps:
     # Stops with a plain message, before the sign-in step gives its own.
+    - name: Mask the project number
+      if: ${{ inputs.mask-gcp-project-number == 'true' && inputs.gcp-workload-identity-provider != '' }}
+      shell: pwsh
+      env:
+        LDO_IN_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ inputs.gcp-workload-identity-provider }}
+      run: |
+        # The provider's name starts projects/<number>/. Held as a secret, the name is masked as a
+        # whole, but not the number on its own, which is how Terraform prints it.
+        if ($env:LDO_IN_GCP_WORKLOAD_IDENTITY_PROVIDER -match '^projects/(\d+)/') { Write-Host "::add-mask::$($Matches[1])" }
+
     - name: Check the sign-in inputs
       if: ${{ inputs.use-gcp-oidc-login == 'true' }}
       shell: pwsh
