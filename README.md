@@ -59,9 +59,9 @@ jobs:
           terraform-code-location: examples
           terraform-stack-to-run-json: '["complete"]'
           run-terraform-plan: true
-          gcp-workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          gcp-service-account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-          gcp-project-id: ${{ vars.GCP_PROJECT_ID }}
+          gcp-workload-identity-provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          gcp-service-account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          gcp-project-id: ${{ secrets.GCP_PROJECT_ID }}
           gcp-region: ${{ vars.GCP_REGION }}
           backend-bucket: ${{ secrets.GCP_TFSTATE_BUCKET }}
 ```
@@ -70,6 +70,12 @@ Add `run-terraform-apply: true` to apply the saved plan. A destroy is a run of i
 `run-terraform-plan: false`, `run-terraform-plan-destroy: true` and `run-terraform-destroy: true`.
 The lint and scan gates are skipped on a destroy run. In your own workflows, pin the action by
 commit SHA rather than by `v1`.
+
+The values come from the
+[organisation bootstrap](https://github.com/libre-devops/terraform-gcp-org-bootstrap), which
+publishes the region as an organisation variable and the rest as organisation secrets. None is a
+password, since there are no keys, but as secrets the project and the service account are masked in
+the logs.
 
 ### Sign-in
 

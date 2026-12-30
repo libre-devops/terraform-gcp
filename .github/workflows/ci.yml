@@ -167,9 +167,9 @@ jobs:
           terraform-version: 1.17.3
           run-terraform-plan: true
           run-terraform-apply: true
-          gcp-workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          gcp-service-account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-          gcp-project-id: ${{ vars.GCP_PROJECT_ID }}
+          gcp-workload-identity-provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          gcp-service-account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          gcp-project-id: ${{ secrets.GCP_PROJECT_ID }}
           gcp-region: ${{ vars.GCP_REGION }}
           backend-bucket: ${{ secrets.GCP_TFSTATE_BUCKET }}
 
@@ -186,8 +186,8 @@ jobs:
           run-terraform-plan: false
           run-terraform-plan-destroy: true
           run-terraform-destroy: true
-          gcp-workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          gcp-service-account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-          gcp-project-id: ${{ vars.GCP_PROJECT_ID }}
+          gcp-workload-identity-provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          gcp-service-account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          gcp-project-id: ${{ secrets.GCP_PROJECT_ID }}
           gcp-region: ${{ vars.GCP_REGION }}
           backend-bucket: ${{ secrets.GCP_TFSTATE_BUCKET }}
